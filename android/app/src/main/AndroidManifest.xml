@@ -32,6 +32,11 @@
             android:exported="false"
             android:parentActivityName=".ui.MainActivity" />
 
+        <activity
+            android:name=".ui.SettingsActivity"
+            android:exported="false"
+            android:parentActivityName=".ui.MainActivity" />
+
         <!-- Firebase Cloud Messaging Servisi -->
         <service
             android:name=".service.WindowFCMService"

@@ -63,43 +63,168 @@ A0          → Voltaj bölücü (100kΩ, 3.7-4.2V arası ölçüm)
 
 ## Android Kurulumu
 
-### 1. Firebase Console
-1. Yeni proje oluştur
-2. Android app ekle (`com.failsmakes.windowsensor`)
-3. `google-services.json` dosyasını `app/` klasörüne koy
-4. Realtime Database'i etkinleştir
-5. Cloud Messaging'i etkinleştir
+---
 
-### 2. Firebase Realtime Database Güvenlik Kuralları
-```json
-{
-  "rules": {
-    "sensors": {
-      "$deviceId": {
-        ".read": "auth != null",
-        ".write": true
-      }
-    }
-  }
-}
-```
+### ADIM 1 — Firebase Projesi Oluşturma
 
-### 3. FCM Topic Aboneliği (MainActivity içine ekle)
+1. Tarayıcıda [https://console.firebase.google.com](https://console.firebase.google.com) adresine gidin ve Google hesabınızla giriş yapın.
+
+2. **"Proje oluştur"** butonuna tıklayın.
+   - Proje adı girin (örn: `failsmakes-sensor`)
+   - Google Analytics sorusunda "Şimdilik atla" seçebilirsiniz
+   - **"Proje oluştur"** butonuna tıklayın ve hazır olmasını bekleyin
+
+---
+
+### ADIM 2 — Android Uygulamasını Firebase'e Kaydetme
+
+1. Firebase proje anasayfasında ortadaki **Android ikonuna** (robot simgesi) tıklayın.
+
+2. Açılan forma şunları girin:
+   - **Android paket adı:** `com.failsmakes.windowsensor`  ← Tam olarak bu şekilde
+   - Uygulama takma adı: `FailsMakes Sensör` (isteğe bağlı)
+   - SHA-1: şimdilik boş bırakın
+   - **"Uygulamayı kaydet"** butonuna tıklayın
+
+3. **`google-services.json` dosyasını indirin.**
+   - "google-services.json'ı indir" butonuna tıklayın
+   - İndirilen dosyayı projedeki şu konuma kopyalayın:
+     ```
+     android/app/google-services.json
+     ```
+   - Orada halihazırda bulunan `google-services.json.TEMPLATE` dosyasını silebilirsiniz
+   - Firebase kurulum sihirbazındaki "Sonraki" adımlarını atlayıp direkt Console'a geçebilirsiniz
+
+---
+
+### ADIM 3 — Realtime Database Oluşturma
+
+1. Firebase Console sol menüsünde **"Derleme" → "Realtime Database"** seçin.
+
+2. **"Veritabanı oluştur"** butonuna tıklayın.
+   - Konum: `europe-west1` (Avrupa — Belçika) seçin
+   - Güvenlik kuralları: **"Kilitli modda başla"** seçin
+   - **"Etkinleştir"** butonuna tıklayın
+
+3. Veritabanı oluşturulduktan sonra üst menüden **"Kurallar"** sekmesine tıklayın.
+
+4. Mevcut kuralları tamamen silip yerine şunu yapıştırın:
+   ```json
+   {
+     "rules": {
+       "sensors": {
+         "$deviceId": {
+           ".read":  "auth != null",
+           ".write": "auth != null"
+         }
+       }
+     }
+   }
+   ```
+   - **"Yayınla"** butonuna tıklayın
+
+   > **Güvenlik notu:** Her iki kural da `auth != null` kontrolü yapar. ESP8266, web arayüzünde tanımladığınız token ile Firebase'e kimlik doğrulaması yaparak yazar. Android uygulaması ise Ayarlar ekranına girdiğiniz aynı token ile okur. Token iki tarafta eşleşmezse erişim reddedilir.
+
+---
+
+### ADIM 4 — Cloud Messaging Etkinleştirme
+
+1. Firebase Console sol menüsünde **"Derleme" → "Cloud Messaging"** seçin.
+
+2. Sayfa açıldığında Cloud Messaging zaten etkin gelir — ek bir ayar gerekmez.
+
+3. Sol menüden **"Proje Ayarları"** (⚙ dişli ikonu) → **"Cloud Messaging"** sekmesine tıklayın.
+
+4. **"Sunucu anahtarı"** alanındaki değeri bir kenara not edin — Cloud Functions'ı deploy ederken gerekebilir.
+
+---
+
+### ADIM 5 — Projeyi Android Studio'da Açma
+
+1. [https://developer.android.com/studio](https://developer.android.com/studio) adresinden Android Studio'yu indirip kurun (henüz kurulu değilse).
+
+2. Android Studio'yu açın → **"Open"** seçin → ZIP'ten çıkardığınız klasörde `android/` klasörünü seçin → **"OK"** tıklayın.
+
+3. Android Studio projeyi yüklerken sağ altta **"Gradle sync"** başlayacaktır. İnternet bağlantısı gerektirir, ilk seferde birkaç dakika sürebilir. Altta **"Build"** sekmesinde işlemin tamamlandığını bekleyin.
+
+4. Eğer **"SDK not found"** gibi bir hata çıkarsa:
+   - Üst menü → **File → Project Structure → SDK Location**
+   - Android SDK yolunu gösterin (genellikle `C:\Users\KULLANICI\AppData\Local\Android\Sdk`)
+
+---
+
+### ADIM 6 — FCM Topic Aboneliği Ekleme
+
+Push bildirimlerinin çalışması için uygulamanın `window_alerts` topic'ine abone olması gerekiyor. `MainActivity.kt` dosyasını Android Studio'da açıp `onCreate` fonksiyonunun sonuna şu kodu ekleyin:
+
 ```kotlin
+// Firebase Cloud Messaging topic aboneliği
 FirebaseMessaging.getInstance()
     .subscribeToTopic("window_alerts")
     .addOnCompleteListener { task ->
-        if (task.isSuccessful) Log.d("FCM", "Topic aboneliği OK")
+        if (task.isSuccessful) {
+            Log.d("FCM", "window_alerts topic aboneliği başarılı")
+        }
     }
 ```
 
-### 4. Cloud Functions Deployment
-```bash
-npm install -g firebase-tools
-cd functions/
-npm install firebase-admin firebase-functions
-firebase deploy --only functions
+Dosyanın en üstüne şu import'ları ekleyin (henüz yoksa):
+```kotlin
+import android.util.Log
+import com.google.firebase.messaging.FirebaseMessaging
 ```
+
+---
+
+### ADIM 7 — Uygulamayı Derleme ve Çalıştırma
+
+1. Telefonu USB ile bilgisayara bağlayın.
+
+2. Telefonda **Geliştirici Seçenekleri**'ni açın:
+   - Ayarlar → Telefon Hakkında → "Yapı Numarası"na 7 kez dokunun
+   - Geri dönün → Geliştirici Seçenekleri → **USB Hata Ayıklama**'yı açın
+
+3. Android Studio'da sağ üstte telefonunuzun adı açılır menüde görünmelidir.
+
+4. Yeşil **▶ Run** butonuna basın. Uygulama derlenir ve telefona yüklenir.
+
+---
+
+### ADIM 8 — Cloud Functions Deploy (Push Bildirim için)
+
+Bu adım isteğe bağlıdır; yalnızca push bildirimlerini de aktif etmek istiyorsanız gereklidir.
+
+1. Bilgisayarınıza Node.js kurun: [https://nodejs.org](https://nodejs.org) (LTS sürüm)
+
+2. Terminali açın ve Firebase CLI'yı kurun:
+   ```bash
+   npm install -g firebase-tools
+   ```
+
+3. Firebase'e giriş yapın:
+   ```bash
+   firebase login
+   ```
+   Tarayıcı açılır, Google hesabınızla onaylayın.
+
+4. Proje klasörüne gidin ve Firebase projesini bağlayın:
+   ```bash
+   cd android/
+   firebase use --add
+   ```
+   Listeden oluşturduğunuz Firebase projesini seçin.
+
+5. Functions bağımlılıklarını yükleyin:
+   ```bash
+   cd functions/
+   npm install
+   ```
+
+6. Deploy edin:
+   ```bash
+   firebase deploy --only functions
+   ```
+   Terminalde `✔ Deploy complete!` görünce bildirimler aktif olmuştur.
 
 ---
 

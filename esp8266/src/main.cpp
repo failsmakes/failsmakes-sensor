@@ -6,6 +6,7 @@
  * Güç     : Li-ion 3.7V–4.2V, Reed Switch ana besleme hattında
  * İletişim: WiFi → MQTT (LWT) + Firebase Realtime Database
  * Uyku    : 3600 sn Deep Sleep (D0 → RST bağlı olmalı)
+ * Güvenlik: Firebase token web arayüzünden girilir, EEPROM'a kaydedilir
  * ============================================================
  */
 
@@ -19,12 +20,12 @@
 #include <time.h>
 
 // ============================================================
-// EEPROM Yapısı (512 byte)
+// EEPROM Yapısı
 // ============================================================
-#define EEPROM_SIZE         512
-#define EEPROM_MAGIC        0xAB  // Config geçerliliği kontrolü
-#define EEPROM_MAGIC_ADDR   0
-#define EEPROM_CONFIG_ADDR  1
+#define EEPROM_SIZE        640
+#define EEPROM_MAGIC       0xAC   // Versiyon değiştiğinde magic'i güncelle
+#define EEPROM_MAGIC_ADDR  0
+#define EEPROM_CONFIG_ADDR 1
 
 struct DeviceConfig {
   char wifi_ssid[64];
@@ -35,7 +36,8 @@ struct DeviceConfig {
   char mqtt_pass[32];
   char fb_host[128];
   char fb_api_key[64];
-  float voltage_multiplier;  // ADC kalibrasyon çarpanı
+  char fb_token[64];          // ← Firebase güvenlik token'ı (YENİ)
+  float voltage_multiplier;
 };
 
 DeviceConfig config;
@@ -43,15 +45,13 @@ DeviceConfig config;
 // ============================================================
 // Sabitler & Pin Tanımları
 // ============================================================
-#define AWAKE_DURATION_MS   180000UL   // 3 dakika uyanık kal
-#define DEEP_SLEEP_US       3600e6     // 1 saat deep sleep
-#define WIFI_TIMEOUT_MS     30000UL    // WiFi bağlantı timeout
-#define MQTT_TIMEOUT_MS     10000UL    // MQTT bağlantı timeout
-#define FIREBASE_TIMEOUT_MS 10000UL    // Firebase timeout
+#define AWAKE_DURATION_MS   180000UL
+#define DEEP_SLEEP_US       3600e6
+#define WIFI_TIMEOUT_MS     30000UL
+#define MQTT_TIMEOUT_MS     10000UL
+#define FIREBASE_TIMEOUT_MS 10000UL
+#define ADC_PIN             A0
 
-#define ADC_PIN             A0         // Pil voltaj ölçümü
-
-// AP Modu
 #define AP_SSID_PREFIX      "FailsMakes-Sensor-"
 #define AP_PASS             "12345678"
 #define AP_IP               IPAddress(192,168,4,1)
@@ -67,23 +67,17 @@ FirebaseData     fbData;
 FirebaseAuth     fbAuth;
 FirebaseConfig   fbConfig;
 
-// ============================================================
-// Cihaz Kimliği
-// ============================================================
-String deviceID;   // Örn: "A4B1C9"
+String deviceID;
+
+float  batteryVoltage  = 0.0;
+int    batteryPercent  = 0;
+bool   wifiConnected   = false;
+bool   mqttConnected   = false;
+bool   firebaseOK      = false;
+unsigned long bootTime = 0;
 
 // ============================================================
-// Durum Değişkenleri
-// ============================================================
-float  batteryVoltage   = 0.0;
-int    batteryPercent   = 0;
-bool   wifiConnected    = false;
-bool   mqttConnected    = false;
-bool   firebaseOK       = false;
-unsigned long bootTime  = 0;
-
-// ============================================================
-// Yardımcı: Cihaz ID Üretimi
+// Cihaz ID
 // ============================================================
 String getDeviceID() {
   uint8_t mac[6];
@@ -94,13 +88,13 @@ String getDeviceID() {
 }
 
 // ============================================================
-// EEPROM Okuma / Yazma
+// EEPROM
 // ============================================================
 bool loadConfig() {
   EEPROM.begin(EEPROM_SIZE);
   uint8_t magic = EEPROM.read(EEPROM_MAGIC_ADDR);
   if (magic != EEPROM_MAGIC) {
-    Serial.println("[EEPROM] Config bulunamadı, varsayılan değerler kullanılıyor.");
+    Serial.println("[EEPROM] Config bulunamadı.");
     EEPROM.end();
     return false;
   }
@@ -123,31 +117,25 @@ void saveConfig() {
 // Pil Ölçümü
 // ============================================================
 void measureBattery() {
-  // NodeMCU ADC: 0–1V → 0–1023 (3.3V referanslı, bölücü ile)
   int raw = analogRead(ADC_PIN);
-  batteryVoltage  = (raw / 1023.0) * 1.0 * config.voltage_multiplier;
-
-  // Li-ion: 3.0V = %0, 4.2V = %100
-  batteryPercent  = constrain((int)((batteryVoltage - 3.0) / 1.2 * 100.0), 0, 100);
-
+  batteryVoltage = (raw / 1023.0) * 1.0 * config.voltage_multiplier;
+  batteryPercent = constrain((int)((batteryVoltage - 3.0) / 1.2 * 100.0), 0, 100);
   Serial.printf("[BAT] Ham: %d  Voltaj: %.2fV  Yüzde: %d%%\n",
                 raw, batteryVoltage, batteryPercent);
 }
 
 // ============================================================
-// WiFi Bağlantısı
+// WiFi
 // ============================================================
 bool connectWiFi() {
   if (strlen(config.wifi_ssid) == 0) return false;
-
   Serial.printf("[WiFi] Bağlanılıyor: %s\n", config.wifi_ssid);
   WiFi.mode(WIFI_AP_STA);
   WiFi.begin(config.wifi_ssid, config.wifi_pass);
-
   unsigned long t = millis();
   while (WiFi.status() != WL_CONNECTED) {
     if (millis() - t > WIFI_TIMEOUT_MS) {
-      Serial.println("[WiFi] Timeout! Bağlanamadı.");
+      Serial.println("[WiFi] Timeout!");
       return false;
     }
     delay(200);
@@ -158,7 +146,7 @@ bool connectWiFi() {
 }
 
 // ============================================================
-// MQTT – LWT ile Bağlantı
+// MQTT – LWT ile
 // ============================================================
 String mqttTopicStatus;
 String mqttTopicBattery;
@@ -166,15 +154,12 @@ String mqttTopicLWT;
 
 bool connectMQTT() {
   if (strlen(config.mqtt_host) == 0) return false;
-
   mqttTopicStatus  = "sensors/" + deviceID + "/status";
   mqttTopicBattery = "sensors/" + deviceID + "/battery";
   mqttTopicLWT     = "sensors/" + deviceID + "/lwt";
-
   mqttClient.setServer(config.mqtt_host, config.mqtt_port);
   mqttClient.setKeepAlive(60);
 
-  // LWT: Bağlantı koparsa broker "closed" yayınlar
   StaticJsonDocument<128> lwtDoc;
   lwtDoc["status"]   = "closed";
   lwtDoc["deviceId"] = deviceID;
@@ -182,38 +167,22 @@ bool connectMQTT() {
   serializeJson(lwtDoc, lwtBuf);
 
   Serial.printf("[MQTT] Broker: %s:%d\n", config.mqtt_host, config.mqtt_port);
-
   unsigned long t = millis();
   while (!mqttClient.connected()) {
-    if (millis() - t > MQTT_TIMEOUT_MS) {
-      Serial.println("[MQTT] Timeout!");
-      return false;
-    }
-
+    if (millis() - t > MQTT_TIMEOUT_MS) { Serial.println("[MQTT] Timeout!"); return false; }
     bool ok = (strlen(config.mqtt_user) > 0)
-      ? mqttClient.connect(
-          deviceID.c_str(),
-          config.mqtt_user, config.mqtt_pass,
-          mqttTopicLWT.c_str(), 1, true, lwtBuf)
-      : mqttClient.connect(
-          deviceID.c_str(),
-          nullptr, nullptr,
-          mqttTopicLWT.c_str(), 1, true, lwtBuf);
-
-    if (!ok) {
-      Serial.printf("[MQTT] Bağlantı hatası: %d\n", mqttClient.state());
-      delay(500);
-    }
+      ? mqttClient.connect(deviceID.c_str(), config.mqtt_user, config.mqtt_pass,
+                           mqttTopicLWT.c_str(), 1, true, lwtBuf)
+      : mqttClient.connect(deviceID.c_str(), nullptr, nullptr,
+                           mqttTopicLWT.c_str(), 1, true, lwtBuf);
+    if (!ok) { Serial.printf("[MQTT] Hata: %d\n", mqttClient.state()); delay(500); }
   }
-
   Serial.println("[MQTT] Bağlandı.");
   return true;
 }
 
 void publishMQTT() {
   if (!mqttClient.connected()) return;
-
-  // Durum: open
   StaticJsonDocument<128> statusDoc;
   statusDoc["status"]   = "open";
   statusDoc["deviceId"] = deviceID;
@@ -223,26 +192,33 @@ void publishMQTT() {
   serializeJson(statusDoc, statusBuf);
   mqttClient.publish(mqttTopicStatus.c_str(), statusBuf, true);
 
-  // Pil
   StaticJsonDocument<64> batDoc;
   batDoc["percent"] = batteryPercent;
   batDoc["voltage"] = batteryVoltage;
   char batBuf[64];
   serializeJson(batDoc, batBuf);
   mqttClient.publish(mqttTopicBattery.c_str(), batBuf, true);
-
   mqttClient.loop();
-  Serial.println("[MQTT] Veriler yayınlandı.");
+  Serial.println("[MQTT] Yayınlandı.");
 }
 
 // ============================================================
-// Firebase Realtime Database
+// Firebase – Token ile kimlik doğrulama
 // ============================================================
 bool connectFirebase() {
   if (strlen(config.fb_host) == 0 || strlen(config.fb_api_key) == 0) return false;
+  if (strlen(config.fb_token) == 0) {
+    Serial.println("[Firebase] Token tanımlı değil, bağlantı atlanıyor.");
+    return false;
+  }
 
   fbConfig.host    = config.fb_host;
   fbConfig.api_key = config.fb_api_key;
+
+  // Özel token ile kimlik doğrulama
+  // Firebase kuralında "auth.token.device_key == fb_token" kontrolü yapılır
+  fbAuth.token.uid = deviceID.c_str();
+  fbAuth.token.claims.add("device_key", config.fb_token);
 
   Firebase.begin(&fbConfig, &fbAuth);
   Firebase.reconnectWiFi(true);
@@ -264,18 +240,17 @@ void pushFirebase() {
 
   String basePath = "/sensors/" + deviceID;
 
-  // Unix timestamp (NTP ile)
   configTime(3 * 3600, 0, "pool.ntp.org", "time.nist.gov");
   time_t now = time(nullptr);
   unsigned long ts = (now > 1000000000UL) ? (unsigned long)now : 0;
 
   FirebaseJson json;
-  json.set("status",       "open");
-  json.set("batteryPct",   batteryPercent);
-  json.set("voltage",      batteryVoltage);
-  json.set("timestamp",    (int)ts);
-  json.set("deviceId",     deviceID.c_str());
-  json.set("lastBoot",     (int)bootTime);
+  json.set("status",     "open");
+  json.set("batteryPct", batteryPercent);
+  json.set("voltage",    batteryVoltage);
+  json.set("timestamp",  (int)ts);
+  json.set("deviceId",   deviceID.c_str());
+  json.set("lastBoot",   (int)bootTime);
 
   if (Firebase.updateNode(fbData, basePath.c_str(), json)) {
     Serial.println("[Firebase] Veriler güncellendi.");
@@ -286,18 +261,19 @@ void pushFirebase() {
 }
 
 // ============================================================
-// AP Modu & Web Sunucu (Kurulum Arayüzü)
+// AP Modu
 // ============================================================
 void startAPMode() {
   String apSSID = AP_SSID_PREFIX + deviceID;
   WiFi.softAPConfig(AP_IP, AP_IP, AP_SUBNET);
   WiFi.softAP(apSSID.c_str(), AP_PASS);
   Serial.printf("[AP] SSID: %s  IP: %s\n",
-                apSSID.c_str(),
-                WiFi.softAPIP().toString().c_str());
+                apSSID.c_str(), WiFi.softAPIP().toString().c_str());
 }
 
-// HTML sayfası – Tek sayfa kurulum formu
+// ============================================================
+// Web Arayüzü
+// ============================================================
 void handleRoot() {
   String html = R"rawhtml(
 <!DOCTYPE html><html lang="tr">
@@ -307,7 +283,7 @@ void handleRoot() {
 <title>FailsMakes Sensör Kurulum</title>
 <style>
   *{box-sizing:border-box;margin:0;padding:0}
-  body{font-family:'Segoe UI',sans-serif;background:#0f1117;color:#e0e0e0;min-height:100vh;display:flex;align-items:center;justify-content:center}
+  body{font-family:'Segoe UI',sans-serif;background:#0f1117;color:#e0e0e0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:16px}
   .card{background:#1a1d27;border:1px solid #2d3148;border-radius:16px;padding:32px;width:100%;max-width:440px;box-shadow:0 8px 32px #0008}
   h1{font-size:1.3rem;font-weight:700;color:#7ee8a2;margin-bottom:4px}
   .sub{font-size:.8rem;color:#888;margin-bottom:24px}
@@ -318,10 +294,16 @@ void handleRoot() {
   label{display:block;font-size:.8rem;color:#9ca3af;margin-bottom:4px}
   input,select{width:100%;background:#0f1117;border:1px solid #374151;border-radius:8px;color:#e0e0e0;padding:9px 12px;font-size:.85rem;margin-bottom:12px;outline:none;transition:border .2s}
   input:focus,select:focus{border-color:#7ee8a2}
-  .row{display:grid;grid-template-columns:1fr 80px;gap:8px}
+  .hint{font-size:.72rem;color:#4b5563;margin-top:-8px;margin-bottom:12px}
+  .token-wrap{position:relative}
+  .token-wrap input{padding-right:40px}
+  .token-eye{position:absolute;right:10px;top:50%;transform:translateY(-60%);background:none;border:none;color:#6b7280;cursor:pointer;font-size:1rem;padding:0;margin:0;width:auto}
   button{width:100%;background:linear-gradient(135deg,#7ee8a2,#3ecf8e);color:#000;font-weight:700;border:none;border-radius:10px;padding:12px;font-size:.9rem;cursor:pointer;margin-top:8px;transition:opacity .2s}
   button:hover{opacity:.85}
   #scanBtn{background:#1f2937;color:#7ee8a2;border:1px solid #374151;margin-bottom:12px;font-weight:600}
+  #genBtn{background:#1f2937;color:#a78bfa;border:1px solid #374151;margin-bottom:0;font-weight:600;width:auto;padding:6px 14px;font-size:.8rem;border-radius:8px;margin-left:8px}
+  .token-row{display:flex;align-items:flex-end;gap:0}
+  .token-row>div{flex:1}
   #status{margin-top:16px;padding:10px 14px;border-radius:8px;font-size:.8rem;display:none}
   .ok{background:#052e16;border:1px solid #166534;color:#86efac}
   .err{background:#2d0a0a;border:1px solid #7f1d1d;color:#fca5a5}
@@ -351,13 +333,8 @@ void handleRoot() {
     <div class="section-title">MQTT Broker</div>
     <label>Broker Adresi</label>
     <input id="mqttHost" type="text" placeholder="broker.example.com">
-    <div class="row">
-      <div>
-        <label>Port</label>
-        <input id="mqttPort" type="number" value="1883" placeholder="1883">
-      </div>
-      <div></div>
-    </div>
+    <label>Port</label>
+    <input id="mqttPort" type="number" value="1883">
     <label>Kullanıcı Adı (opsiyonel)</label>
     <input id="mqttUser" type="text" placeholder="mqtt_user">
     <label>Şifre (opsiyonel)</label>
@@ -370,6 +347,15 @@ void handleRoot() {
     <input id="fbHost" type="text" placeholder="project-id.firebaseio.com">
     <label>API Key</label>
     <input id="fbKey" type="text" placeholder="AIzaSy...">
+    <label>
+      Güvenlik Token'ı
+      <button type="button" id="genBtn" onclick="generateToken()">⚡ Oluştur</button>
+    </label>
+    <p class="hint">Android uygulamasındaki Ayarlar ekranına aynı token'ı girin.</p>
+    <div class="token-wrap">
+      <input id="fbToken" type="password" placeholder="Örn: FM_xK9mP2qR7vL4...">
+      <button type="button" class="token-eye" onclick="toggleToken()">👁</button>
+    </div>
   </div>
 
   <div class="section">
@@ -391,12 +377,27 @@ fetch('/info').then(r=>r.json()).then(d=>{
   document.getElementById('mqttUser').value=d.mqtt_user||'';
   document.getElementById('fbHost').value=d.fb_host||'';
   document.getElementById('fbKey').value=d.fb_key||'';
+  document.getElementById('fbToken').value=d.fb_token||'';
   document.getElementById('voltMult').value=d.volt_mult||4.2;
 });
 
 function setStatus(msg,cls){
   const el=document.getElementById('status');
   el.textContent=msg; el.className=cls; el.style.display='block';
+}
+
+function toggleToken(){
+  const inp=document.getElementById('fbToken');
+  inp.type=(inp.type==='password')?'text':'password';
+}
+
+function generateToken(){
+  const chars='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+  let token='FM_';
+  for(let i=0;i<24;i++) token+=chars.charAt(Math.floor(Math.random()*chars.length));
+  document.getElementById('fbToken').value=token;
+  document.getElementById('fbToken').type='text';
+  setStatus('Token oluşturuldu. Android uygulamasına da aynı değeri girin.','info');
 }
 
 function scanWifi(){
@@ -421,6 +422,9 @@ function scanWifi(){
 
 function saveConfig(){
   const ssid=document.getElementById('ssidManual').value.trim()||document.getElementById('ssid').value;
+  const token=document.getElementById('fbToken').value.trim();
+  if(!ssid){setStatus('SSID boş olamaz.','err');return;}
+  if(!token){setStatus('Güvenlik token\'ı boş olamaz.','err');return;}
   const body={
     ssid, wifi_pass:document.getElementById('wifiPass').value,
     mqtt_host:document.getElementById('mqttHost').value.trim(),
@@ -429,9 +433,9 @@ function saveConfig(){
     mqtt_pass:document.getElementById('mqttPass').value,
     fb_host:document.getElementById('fbHost').value.trim(),
     fb_key:document.getElementById('fbKey').value.trim(),
+    fb_token:token,
     volt_mult:parseFloat(document.getElementById('voltMult').value)||4.2
   };
-  if(!ssid){setStatus('SSID boş olamaz.','err');return;}
   setStatus('Kaydediliyor ve test ediliyor...','info');
   fetch('/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
     .then(r=>r.json()).then(d=>{
@@ -446,7 +450,7 @@ function saveConfig(){
 }
 
 void handleInfo() {
-  StaticJsonDocument<256> doc;
+  StaticJsonDocument<320> doc;
   doc["id"]        = deviceID;
   doc["mac"]       = WiFi.macAddress();
   doc["ssid"]      = config.wifi_ssid;
@@ -455,6 +459,7 @@ void handleInfo() {
   doc["mqtt_user"] = config.mqtt_user;
   doc["fb_host"]   = config.fb_host;
   doc["fb_key"]    = config.fb_api_key;
+  doc["fb_token"]  = config.fb_token;    // ← token da döndürülüyor
   doc["volt_mult"] = config.voltage_multiplier;
   String out;
   serializeJson(doc, out);
@@ -481,10 +486,8 @@ void handleSave() {
     webServer.send(400, "application/json", "{\"ok\":false,\"error\":\"body yok\"}");
     return;
   }
-
   StaticJsonDocument<512> doc;
-  DeserializationError err = deserializeJson(doc, webServer.arg("plain"));
-  if (err) {
+  if (deserializeJson(doc, webServer.arg("plain"))) {
     webServer.send(400, "application/json", "{\"ok\":false,\"error\":\"JSON hatalı\"}");
     return;
   }
@@ -497,14 +500,12 @@ void handleSave() {
   strlcpy(config.mqtt_pass,  doc["mqtt_pass"]  | "", sizeof(config.mqtt_pass));
   strlcpy(config.fb_host,    doc["fb_host"]    | "", sizeof(config.fb_host));
   strlcpy(config.fb_api_key, doc["fb_key"]     | "", sizeof(config.fb_api_key));
+  strlcpy(config.fb_token,   doc["fb_token"]   | "", sizeof(config.fb_token));  // ← YENİ
   config.voltage_multiplier = doc["volt_mult"] | 4.2f;
 
   saveConfig();
 
-  // Hızlı bağlantı testi
-  String wifiStatus    = "test edilmedi";
-  String mqttStatus    = "test edilmedi";
-  String firebaseStatus= "test edilmedi";
+  String wifiStatus = "test edilmedi", mqttStatus = "test edilmedi", firebaseStatus = "test edilmedi";
 
   WiFi.mode(WIFI_AP_STA);
   WiFi.begin(config.wifi_ssid, config.wifi_pass);
@@ -513,8 +514,6 @@ void handleSave() {
 
   if (WiFi.status() == WL_CONNECTED) {
     wifiStatus = "✅ " + WiFi.localIP().toString();
-
-    // MQTT test
     PubSubClient testMQTT(wifiClient);
     testMQTT.setServer(config.mqtt_host, config.mqtt_port);
     unsigned long tm = millis();
@@ -524,20 +523,16 @@ void handleSave() {
     }
     mqttStatus = testMQTT.connected() ? "✅ Bağlı" : "❌ Bağlanamadı";
     if (testMQTT.connected()) testMQTT.disconnect();
-
-    // Firebase kısa test (host ping)
-    firebaseStatus = (strlen(config.fb_host) > 4) ? "⚠️ Manuel test gerekli" : "❌ Host boş";
+    firebaseStatus = (strlen(config.fb_host) > 4 && strlen(config.fb_token) > 0)
+      ? "⚠️ Manuel test gerekli" : "❌ Host veya token boş";
   } else {
     wifiStatus = "❌ Bağlanamadı";
   }
 
   StaticJsonDocument<256> resp;
-  resp["ok"]       = true;
-  resp["wifi"]     = wifiStatus;
-  resp["mqtt"]     = mqttStatus;
-  resp["firebase"] = firebaseStatus;
-  String out;
-  serializeJson(resp, out);
+  resp["ok"] = true; resp["wifi"] = wifiStatus;
+  resp["mqtt"] = mqttStatus; resp["firebase"] = firebaseStatus;
+  String out; serializeJson(resp, out);
   webServer.send(200, "application/json", out);
 }
 
@@ -548,28 +543,20 @@ void setup() {
   Serial.begin(115200);
   delay(100);
   Serial.println("\n\n=== FailsMakes Pencere Sensörü ===");
-
   bootTime = millis();
-
-  // Cihaz ID
   deviceID = getDeviceID();
-  Serial.printf("[ID] Cihaz Kimliği: %s\n", deviceID.c_str());
+  Serial.printf("[ID] %s\n", deviceID.c_str());
 
-  // Config yükle
   bool hasConfig = loadConfig();
   if (!hasConfig || config.voltage_multiplier < 0.1f) {
     config.voltage_multiplier = 4.2f;
     config.mqtt_port = 1883;
   }
 
-  // Pil ölçümü (WiFi öncesi)
   measureBattery();
-
-  // AP Modunu başlat (kurulum için her zaman açık)
   WiFi.mode(WIFI_AP_STA);
   startAPMode();
 
-  // Web sunucu rotaları
   webServer.on("/",     handleRoot);
   webServer.on("/info", handleInfo);
   webServer.on("/scan", handleScan);
@@ -577,53 +564,35 @@ void setup() {
   webServer.begin();
   Serial.println("[Web] Sunucu başlatıldı.");
 
-  // WiFi bağlantısı
   if (hasConfig && strlen(config.wifi_ssid) > 0) {
     wifiConnected = connectWiFi();
-  } else {
-    Serial.println("[INFO] Config yok, sadece AP modu aktif.");
   }
 
-  // Veri gönderimi (WiFi bağlıysa)
   if (wifiConnected) {
-    // MQTT
     mqttConnected = connectMQTT();
     if (mqttConnected) publishMQTT();
-
-    // Firebase
     firebaseOK = connectFirebase();
     if (firebaseOK) pushFirebase();
   }
 
   Serial.printf("[BOOT] WiFi:%s MQTT:%s Firebase:%s\n",
-    wifiConnected  ? "OK" : "FAIL",
-    mqttConnected  ? "OK" : "FAIL",
-    firebaseOK     ? "OK" : "FAIL");
-
-  Serial.printf("[INFO] %lu ms boyunca uyanık, sonra deep sleep.\n",
-    AWAKE_DURATION_MS);
+    wifiConnected ? "OK":"FAIL",
+    mqttConnected ? "OK":"FAIL",
+    firebaseOK    ? "OK":"FAIL");
 }
 
 // ============================================================
-// Loop – non-blocking, millis tabanlı
+// Loop
 // ============================================================
 void loop() {
   webServer.handleClient();
   if (mqttClient.connected()) mqttClient.loop();
 
-  unsigned long elapsed = millis() - bootTime;
-
-  // 180 saniye sonunda deep sleep
-  if (elapsed >= AWAKE_DURATION_MS) {
-    Serial.println("[SLEEP] Deep sleep başlıyor (3600 saniye)...");
-    if (mqttClient.connected()) {
-      // MQTT bağlantısını temizle (LWT tetiklenmesin, zaten "open" yayınlandı)
-      mqttClient.disconnect();
-      delay(50);
-    }
+  if (millis() - bootTime >= AWAKE_DURATION_MS) {
+    Serial.println("[SLEEP] Deep sleep başlıyor...");
+    if (mqttClient.connected()) { mqttClient.disconnect(); delay(50); }
     WiFi.disconnect(true);
     delay(100);
     ESP.deepSleep(DEEP_SLEEP_US);
-    // Bu satıra asla ulaşılmaz
   }
 }

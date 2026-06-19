@@ -1,0 +1,105 @@
+# ============================================================
+# FailsMakes Hibrit Akıllı Pencere Sensörü
+# .gitignore — PlatformIO (ESP8266) + Android Studio
+# ============================================================
+
+
+# ════════════════════════════════════════════════════════════
+# PLATFORMIO (ESP8266)
+# ════════════════════════════════════════════════════════════
+
+# Build ve cache
+esp8266/.pio/
+esp8266/.pioenvs/
+esp8266/.piolibdeps/
+
+# Derleme çıktıları
+esp8266/.buildpath
+esp8266/.project
+esp8266/.cproject
+esp8266/.settings/
+
+# VSCode PlatformIO workspace dosyaları
+esp8266/.vscode/extensions.json
+
+# Yerel kütüphane indirmeleri (lib_deps otomatik indirir)
+esp8266/lib/*
+!esp8266/lib/README
+
+
+# ════════════════════════════════════════════════════════════
+# ANDROID STUDIO
+# ════════════════════════════════════════════════════════════
+
+# Gradle build çıktıları
+android/build/
+android/app/build/
+android/**/build/
+
+# Gradle wrapper binary (properties dosyası kalır)
+android/gradle/wrapper/gradle-wrapper.jar
+
+# Yerel Gradle cache
+android/.gradle/
+android/local.properties
+
+# Android Studio proje dosyaları
+android/.idea/
+android/**/*.iml
+
+# Keystore — KESİNLİKLE commit'leme
+android/**/*.jks
+android/**/*.keystore
+android/keystore.properties
+android/signing.properties
+
+# Firebase — KESİNLİKLE commit'leme (API key içerir)
+android/app/google-services.json
+
+# Proguard map dosyaları
+android/app/proguard/
+android/**/mapping.txt
+
+# Test raporları
+android/**/test-results/
+android/**/reports/
+
+# DS_Store (macOS)
+android/**/.DS_Store
+
+
+# ════════════════════════════════════════════════════════════
+# FIREBASE CLOUD FUNCTIONS
+# ════════════════════════════════════════════════════════════
+
+android/functions/node_modules/
+android/functions/.runtimeconfig.json
+android/functions/lib/
+
+
+# ════════════════════════════════════════════════════════════
+# GENEL
+# ════════════════════════════════════════════════════════════
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editor
+.vscode/settings.json
+.vscode/tasks.json
+.vscode/launch.json
+*.swp
+*.swo
+*~
+
+# Ortam değişkenleri / gizli config
+.env
+.env.local
+secrets.json
+
+# Python (PlatformIO için)
+__pycache__/
+*.pyc
+*.pyo

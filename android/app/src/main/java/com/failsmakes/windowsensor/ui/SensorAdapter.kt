@@ -30,7 +30,8 @@ class SensorAdapter(
 
     inner class SensorViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
 
-        private val tvDeviceId: TextView    = itemView.findViewById(R.id.tvDeviceId)
+        private val tvDeviceId: TextView      = itemView.findViewById(R.id.tvDeviceId)
+        private val tvDeviceIdSmall: TextView = itemView.findViewById(R.id.tvDeviceIdSmall)
         private val tvStatus: TextView      = itemView.findViewById(R.id.tvStatus)
         private val ivStatusIcon: ImageView = itemView.findViewById(R.id.ivStatusIcon)
         private val pbBattery: ProgressBar  = itemView.findViewById(R.id.pbBattery)
@@ -45,8 +46,9 @@ class SensorAdapter(
             val isOpen         = effectiveStatus == SensorData.STATUS_OPEN
             val isTimedOut     = sensor.isTimedOut()
 
-            // Cihaz ID
-            tvDeviceId.text = "Sensör: ${sensor.deviceId}"
+            // Cihaz adı (öncelik: yerel etiket > device_name > deviceId) + küçük ID
+            tvDeviceId.text      = sensor.displayName()
+            tvDeviceIdSmall.text = "ID: ${sensor.deviceId}"
 
             // Durum metni ve renk
             tvStatus.text = when {

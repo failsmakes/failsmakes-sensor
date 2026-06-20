@@ -114,8 +114,10 @@ A0          → Voltaj bölücü (100kΩ, 3.7-4.2V arası ölçüm)
      "rules": {
        "sensors": {
          "$deviceId": {
-           ".read":  "auth != null",
-           ".write": "auth != null"
+           "$token": {
+             ".read":  true,
+             ".write": true
+           }
          }
        }
      }
@@ -123,11 +125,12 @@ A0          → Voltaj bölücü (100kΩ, 3.7-4.2V arası ölçüm)
    ```
    - **"Yayınla"** butonuna tıklayın
 
-   > **Güvenlik notu:** Her iki kural da `auth != null` kontrolü yapar. ESP8266, web arayüzünde tanımladığınız token ile Firebase'e kimlik doğrulaması yaparak yazar. Android uygulaması ise Ayarlar ekranına girdiğiniz aynı token ile okur. Token iki tarafta eşleşmezse erişim reddedilir.
+   > **Güvenlik notu:** Veriler `/sensors/{deviceId}/{token}/` yolunda saklanır. Token, path'in bir parçası olduğu için bir nevi gizli anahtar gibi davranır — token'ı bilmeyen biri bu path'i tahmin edemez. ESP8266 web arayüzünde oluşturduğunuz token ile bu yola yazar; Android uygulaması ise Ayarlar ekranına aynı `deviceId` + `token` çiftini girerek aynı yoldan okur. Üst seviye `/sensors/{deviceId}` veya `/sensors` köküne erişimde çocuk düğümler (token'lar) listelenmez, doğrudan doğru token bilinmeden veri görüntülenemez.
 
 5. **Token'ı tanımlayın** (sensör çalışmaya başladıktan sonra yapılacak, şimdilik not edin):
    - Sensörün web arayüzünde (`192.168.4.1`) Firebase bölümündeki **⚡ Oluştur** butonuyla rastgele bir token üretip kaydedin
-   - Aynı token'ı Android uygulamasında sağ üstteki **⚙ Ayarlar** ekranına girip kaydedin
+   - Android uygulamasında sağ üstteki **⚙ Ayarlar** ekranından **"Sensörü Ekle"** formuna aynı `Cihaz ID` ve `Token`'ı girin
+   - Birden fazla sensörünüz varsa her biri için ayrı bir deviceId + token çifti eklenir; dashboard hepsini birlikte listeler
    - Bu adım ADIM 5'te uygulamayı çalıştırdıktan sonra da yapılabilir
 
 ---
@@ -213,13 +216,16 @@ Uygulama bu adım olmadan da tam çalışır: dashboard, gerçek zamanlı durum 
 ```json
 /sensors/
   A4B1C9/
-    status:     "open"
-    batteryPct: 78
-    voltage:    3.91
-    timestamp:  1718790000
-    deviceId:   "A4B1C9"
-    lastBoot:   1718789820
+    FM_xK9mP2qR7vL4n8Hs3Tz6Aw/        ← Token (gizli anahtar gibi davranır)
+      status:     "open"
+      batteryPct: 78
+      voltage:    3.91
+      timestamp:  1718790000
+      deviceId:   "A4B1C9"
+      lastBoot:   1718789820
 ```
+
+Token, path'in bir parçası olduğu için veriye yalnızca doğru `deviceId` + `token` çiftini bilenler erişebilir.
 
 ---
 

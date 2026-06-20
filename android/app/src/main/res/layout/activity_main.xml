@@ -76,6 +76,7 @@
                     app:tint="@color/text_secondary" />
 
                 <TextView
+                    android:id="@+id/tvEmptyTitle"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="16dp"
@@ -85,6 +86,7 @@
                     android:textStyle="bold" />
 
                 <TextView
+                    android:id="@+id/tvEmptySubtitle"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
@@ -92,6 +94,17 @@
                     android:textSize="13sp"
                     android:textColor="@color/text_tertiary"
                     android:gravity="center" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnGoToSettings"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="20dp"
+                    android:text="Ayarlar'a Git"
+                    android:backgroundTint="@color/accent_green"
+                    android:textColor="@color/bg_main"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
 
             </LinearLayout>
 

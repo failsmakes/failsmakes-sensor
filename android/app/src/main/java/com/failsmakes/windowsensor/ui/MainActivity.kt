@@ -2,6 +2,7 @@ package com.failsmakes.windowsensor.ui
 
 import android.content.Intent
 import android.os.Bundle
+import android.util.Log
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
@@ -14,7 +15,6 @@ import com.failsmakes.windowsensor.databinding.ActivityMainBinding
 import com.failsmakes.windowsensor.model.SensorData
 import com.google.android.material.snackbar.Snackbar
 import com.google.firebase.messaging.FirebaseMessaging
-import android.util.Log
 import kotlinx.coroutines.launch
 
 class MainActivity : AppCompatActivity() {
@@ -31,23 +31,15 @@ class MainActivity : AppCompatActivity() {
 
         setupRecyclerView()
         setupSwipeRefresh()
+        setupEmptyStateButton()
         observeState()
         subscribeFCM()
-        checkTokenConfigured()
     }
 
-    // ── Token kontrolü: ayarlanmamışsa uyarı göster ─────────────
-    private fun checkTokenConfigured() {
-        val token = SettingsActivity.getToken(this)
-        if (token.isEmpty()) {
-            Snackbar.make(
-                binding.root,
-                "⚠️ Firebase token tanımlı değil. Ayarlar'dan girin.",
-                Snackbar.LENGTH_LONG
-            ).setAction("Ayarlar") {
-                startActivity(Intent(this, SettingsActivity::class.java))
-            }.show()
-        }
+    override fun onResume() {
+        super.onResume()
+        // Ayarlar'dan dönüldüğünde sensör listesi değişmiş olabilir
+        viewModel.refresh()
     }
 
     // ── FCM Topic Aboneliği ──────────────────────────────────────
@@ -98,6 +90,12 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    private fun setupEmptyStateButton() {
+        binding.btnGoToSettings.setOnClickListener {
+            startActivity(Intent(this, SettingsActivity::class.java))
+        }
+    }
+
     private fun observeState() {
         lifecycleScope.launch {
             viewModel.uiState.collect { state ->
@@ -119,6 +117,19 @@ class MainActivity : AppCompatActivity() {
                         binding.progressBar.visibility = View.GONE
                         binding.rvSensors.visibility   = View.GONE
                         binding.layoutEmpty.visibility = View.VISIBLE
+                        binding.tvEmptyTitle.text    = "Sensörden veri bekleniyor"
+                        binding.tvEmptySubtitle.text = "Kayıtlı sensörünüz var ama henüz veri gelmedi"
+                        binding.btnGoToSettings.visibility = View.GONE
+                        binding.tvSummary.text = "0 sensör"
+                    }
+                    is DashboardUiState.NoSensorsRegistered -> {
+                        binding.progressBar.visibility = View.GONE
+                        binding.rvSensors.visibility   = View.GONE
+                        binding.layoutEmpty.visibility = View.VISIBLE
+                        binding.tvEmptyTitle.text    = "Henüz sensör eklenmedi"
+                        binding.tvEmptySubtitle.text = "Cihaz ID ve token'ı Ayarlar'dan ekleyin"
+                        binding.btnGoToSettings.visibility = View.VISIBLE
+                        binding.tvSummary.text = "Sensör kayıtlı değil"
                     }
                     is DashboardUiState.Error -> {
                         binding.progressBar.visibility = View.GONE

@@ -1,28 +1,20 @@
 package com.failsmakes.windowsensor.ui
 
-import android.content.Context
 import android.os.Bundle
-import android.text.InputType
 import android.view.MenuItem
+import android.view.View
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.recyclerview.widget.LinearLayoutManager
 import com.failsmakes.windowsensor.databinding.ActivitySettingsBinding
+import com.failsmakes.windowsensor.model.RegisteredSensor
+import com.failsmakes.windowsensor.repository.SensorRegistry
+import com.google.android.material.snackbar.Snackbar
 
 class SettingsActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivitySettingsBinding
-    private var tokenVisible = false
-
-    companion object {
-        const val PREFS_NAME   = "failsmakes_prefs"
-        const val KEY_FB_TOKEN = "firebase_token"
-
-        /** Uygulama genelinden token okumak için yardımcı fonksiyon */
-        fun getToken(context: Context): String {
-            return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .getString(KEY_FB_TOKEN, "") ?: ""
-        }
-    }
+    private lateinit var adapter: RegisteredSensorAdapter
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -35,39 +27,63 @@ class SettingsActivity : AppCompatActivity() {
             title = "Ayarlar"
         }
 
-        // Kayıtlı token'ı yükle
-        val saved = getToken(this)
-        binding.etFirebaseToken.setText(saved)
+        setupRecyclerView()
+        setupAddButton()
+        refreshList()
+    }
 
-        // Göster / gizle butonu
-        binding.btnToggleToken.setOnClickListener {
-            tokenVisible = !tokenVisible
-            binding.etFirebaseToken.inputType = if (tokenVisible)
-                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
-            else
-                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            // İmleci sona taşı
-            binding.etFirebaseToken.setSelection(binding.etFirebaseToken.text?.length ?: 0)
-            binding.btnToggleToken.text = if (tokenVisible) "Gizle" else "Göster"
+    private fun setupRecyclerView() {
+        adapter = RegisteredSensorAdapter { sensor ->
+            SensorRegistry.remove(this, sensor.deviceId)
+            refreshList()
+            Snackbar.make(binding.root, "${sensor.displayName()} kaldırıldı", Snackbar.LENGTH_SHORT).show()
         }
+        binding.rvRegisteredSensors.apply {
+            layoutManager = LinearLayoutManager(this@SettingsActivity)
+            adapter = this@SettingsActivity.adapter
+        }
+    }
 
-        // Kaydet
-        binding.btnSave.setOnClickListener {
-            val token = binding.etFirebaseToken.text?.toString()?.trim() ?: ""
-            if (token.isEmpty()) {
-                binding.tilFirebaseToken.error = "Token boş olamaz"
-                return@setOnClickListener
+    private fun setupAddButton() {
+        binding.btnAddSensor.setOnClickListener {
+            val deviceId = binding.etDeviceId.text?.toString()?.trim()?.uppercase() ?: ""
+            val token    = binding.etToken.text?.toString()?.trim() ?: ""
+            val label    = binding.etLabel.text?.toString()?.trim() ?: ""
+
+            var hasError = false
+            if (deviceId.isEmpty()) {
+                binding.tilDeviceId.error = "Cihaz ID boş olamaz"
+                hasError = true
+            } else {
+                binding.tilDeviceId.error = null
             }
-            binding.tilFirebaseToken.error = null
+            if (token.isEmpty()) {
+                binding.tilToken.error = "Token boş olamaz"
+                hasError = true
+            } else {
+                binding.tilToken.error = null
+            }
+            if (hasError) return@setOnClickListener
 
-            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putString(KEY_FB_TOKEN, token)
-                .apply()
+            SensorRegistry.add(this, RegisteredSensor(deviceId, token, label))
 
-            Toast.makeText(this, "✅ Token kaydedildi", Toast.LENGTH_SHORT).show()
-            finish()
+            binding.etDeviceId.text?.clear()
+            binding.etToken.text?.clear()
+            binding.etLabel.text?.clear()
+
+            refreshList()
+            Toast.makeText(this, "✅ Sensör eklendi", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    private fun refreshList() {
+        val sensors = SensorRegistry.getAll(this)
+        adapter.submitList(sensors)
+
+        binding.layoutEmptyRegistry.visibility =
+            if (sensors.isEmpty()) View.VISIBLE else View.GONE
+        binding.rvRegisteredSensors.visibility =
+            if (sensors.isEmpty()) View.GONE else View.VISIBLE
     }
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {

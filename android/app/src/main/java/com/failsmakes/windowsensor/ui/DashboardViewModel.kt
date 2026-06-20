@@ -1,8 +1,10 @@
 package com.failsmakes.windowsensor.ui
 
-import androidx.lifecycle.ViewModel
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.failsmakes.windowsensor.model.SensorData
+import com.failsmakes.windowsensor.repository.SensorRegistry
 import com.failsmakes.windowsensor.repository.SensorRepository
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -12,9 +14,12 @@ sealed class DashboardUiState {
     data class Success(val sensors: List<SensorData>) : DashboardUiState()
     data class Error(val message: String) : DashboardUiState()
     object Empty : DashboardUiState()
+
+    /** Kayıtlı hiç sensör yoksa (Ayarlar'dan eklenmeli) — boş listeden farklı durum */
+    object NoSensorsRegistered : DashboardUiState()
 }
 
-class DashboardViewModel : ViewModel() {
+class DashboardViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = SensorRepository()
 
@@ -24,8 +29,15 @@ class DashboardViewModel : ViewModel() {
     init { observeSensors() }
 
     private fun observeSensors() {
+        val registered = SensorRegistry.getAll(getApplication())
+
+        if (registered.isEmpty()) {
+            _uiState.value = DashboardUiState.NoSensorsRegistered
+            return
+        }
+
         viewModelScope.launch {
-            repository.observeAllSensors()
+            repository.observeRegisteredSensors(registered)
                 .catch { e ->
                     _uiState.value = DashboardUiState.Error(e.message ?: "Bilinmeyen hata")
                 }
@@ -38,6 +50,7 @@ class DashboardViewModel : ViewModel() {
         }
     }
 
+    /** Ayarlar ekranından dönüldüğünde veya manuel yenilemede çağrılır */
     fun refresh() {
         _uiState.value = DashboardUiState.Loading
         observeSensors()

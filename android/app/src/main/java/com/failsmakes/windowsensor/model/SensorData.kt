@@ -2,15 +2,17 @@ package com.failsmakes.windowsensor.model
 
 /**
  * Firebase Realtime Database'den gelen sensör verisi.
- * /sensors/{deviceId}/ düğümüne karşılık gelir.
+ * /sensors/{deviceId}/{token}/ düğümüne karşılık gelir.
  */
 data class SensorData(
     val deviceId: String = "",
+    val deviceName: String = "",      // Cihazın web arayüzünde tanımlanan adı (Firebase'den gelir)
     val status: String = "unknown",   // "open" | "closed" | "unknown"
     val batteryPct: Int = 0,
     val voltage: Double = 0.0,
     val timestamp: Long = 0L,         // Unix timestamp (saniye)
-    val lastBoot: Long = 0L
+    val lastBoot: Long = 0L,
+    val localLabel: String = ""       // Kullanıcının Ayarlar'da girdiği yerel etiket (Firebase'de saklanmaz)
 ) {
     companion object {
         const val STATUS_OPEN    = "open"
@@ -39,6 +41,18 @@ data class SensorData(
      */
     fun effectiveStatus(): String {
         return if (isTimedOut()) STATUS_CLOSED else status
+    }
+
+    /**
+     * Görüntülenecek isim önceliği:
+     * 1. Kullanıcının Ayarlar'da girdiği yerel etiket (varsa)
+     * 2. Cihazın web arayüzünde tanımladığı device_name (Firebase'den gelen)
+     * 3. Son çare: deviceId
+     */
+    fun displayName(): String {
+        if (localLabel.isNotBlank()) return localLabel
+        if (deviceName.isNotBlank()) return deviceName
+        return deviceId
     }
 
     /**

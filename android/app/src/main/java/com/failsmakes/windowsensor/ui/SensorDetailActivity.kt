@@ -8,7 +8,9 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.failsmakes.windowsensor.R
 import com.failsmakes.windowsensor.databinding.ActivitySensorDetailBinding
+import com.failsmakes.windowsensor.model.RegisteredSensor
 import com.failsmakes.windowsensor.model.SensorData
+import com.failsmakes.windowsensor.repository.SensorRegistry
 import com.failsmakes.windowsensor.repository.SensorRepository
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -27,19 +29,27 @@ class SensorDetailActivity : AppCompatActivity() {
 
         val deviceId = intent.getStringExtra("deviceId") ?: run { finish(); return }
 
+        // Kayıtlı sensör listesinden bu deviceId'ye ait token'ı bul
+        val registered = SensorRegistry.getAll(this).find { it.deviceId == deviceId }
+        if (registered == null) {
+            finish()
+            return
+        }
+
         setSupportActionBar(binding.toolbar)
         supportActionBar?.apply {
             setDisplayHomeAsUpEnabled(true)
-            title = "Sensör: $deviceId"
+            title = registered.displayName()   // Veri gelene kadar geçici başlık
         }
 
-        observeSensor(deviceId)
+        observeSensor(registered)
     }
 
-    private fun observeSensor(deviceId: String) {
+    private fun observeSensor(registered: RegisteredSensor) {
         lifecycleScope.launch {
-            repository.observeSensor(deviceId).collect { sensor ->
+            repository.observeSensor(registered).collect { sensor ->
                 sensor ?: return@collect
+                supportActionBar?.title = sensor.displayName()
                 updateUI(sensor)
             }
         }
@@ -62,7 +72,10 @@ class SensorDetailActivity : AppCompatActivity() {
             )
             ivStatusBig.setColorFilter(statusColor)
 
-            tvDeviceIdValue.text = sensor.deviceId
+            tvDeviceIdValue.text = if (sensor.deviceName.isNotBlank())
+                "${sensor.deviceId}  (${sensor.deviceName})"
+            else
+                sensor.deviceId
             tvBatteryValue.text  = "${sensor.batteryPct}%"
             tvVoltageValue.text  = "%.2fV".format(sensor.voltage)
             pbBatteryDetail.progress = sensor.batteryPct

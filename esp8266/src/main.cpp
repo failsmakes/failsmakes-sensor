@@ -13,6 +13,7 @@
 #include <Arduino.h>
 #include <ESP8266WiFi.h>
 #include <ESP8266WebServer.h>
+#include <ESP8266mDNS.h>
 #include <PubSubClient.h>
 #include <FirebaseESP8266.h>
 #include <ArduinoJson.h>
@@ -22,8 +23,8 @@
 // ============================================================
 // EEPROM Yapısı
 // ============================================================
-#define EEPROM_SIZE        640
-#define EEPROM_MAGIC       0xAC   // Versiyon değiştiğinde magic'i güncelle
+#define EEPROM_SIZE        704
+#define EEPROM_MAGIC       0xAD   // Versiyon değiştiğinde magic'i güncelle
 #define EEPROM_MAGIC_ADDR  0
 #define EEPROM_CONFIG_ADDR 1
 
@@ -36,11 +37,14 @@ struct DeviceConfig {
   char mqtt_pass[32];
   char fb_host[128];
   char fb_api_key[64];
-  char fb_token[64];          // ← Firebase güvenlik token'ı (YENİ)
+  char fb_token[64];
+  char device_name[40];       // ← Kullanıcı dostu cihaz adı (YENİ) — örn: "Dış Kapı"
   float voltage_multiplier;
 };
 
 DeviceConfig config;
+
+#define DEFAULT_DEVICE_NAME "FailsMakes Sensör"
 
 // ============================================================
 // Sabitler & Pin Tanımları
@@ -52,10 +56,11 @@ DeviceConfig config;
 #define FIREBASE_TIMEOUT_MS 10000UL
 #define ADC_PIN             A0
 
-#define AP_SSID_PREFIX      "FailsMakes-Sensor-"
+#define AP_SSID_PREFIX      "FailsMakes-MagSensor-"
 #define AP_PASS             "12345678"
 #define AP_IP               IPAddress(192,168,4,1)
 #define AP_SUBNET           IPAddress(255,255,255,0)
+#define MDNS_HOSTNAME_PREFIX "failsmakes-magsensor-"   // → http://failsmakes-magsensor-XXXX.local
 
 // ============================================================
 // Küresel Nesneler
@@ -68,12 +73,15 @@ FirebaseAuth     fbAuth;
 FirebaseConfig   fbConfig;
 
 String deviceID;
+String mdnsHostname;   // örn: "failsmakes-magsensor-a4b1c9"
 
 float  batteryVoltage  = 0.0;
 int    batteryPercent  = 0;
 bool   wifiConnected   = false;
 bool   mqttConnected   = false;
 bool   firebaseOK      = false;
+bool   apActive        = false;   // AP modu hâlâ açık mı?
+bool   mdnsActive      = false;
 unsigned long bootTime = 0;
 
 // ============================================================
@@ -183,12 +191,13 @@ bool connectMQTT() {
 
 void publishMQTT() {
   if (!mqttClient.connected()) return;
-  StaticJsonDocument<128> statusDoc;
-  statusDoc["status"]   = "open";
-  statusDoc["deviceId"] = deviceID;
-  statusDoc["battery"]  = batteryPercent;
-  statusDoc["voltage"]  = batteryVoltage;
-  char statusBuf[128];
+  StaticJsonDocument<192> statusDoc;
+  statusDoc["status"]     = "open";
+  statusDoc["deviceId"]   = deviceID;
+  statusDoc["deviceName"] = config.device_name;
+  statusDoc["battery"]    = batteryPercent;
+  statusDoc["voltage"]    = batteryVoltage;
+  char statusBuf[192];
   serializeJson(statusDoc, statusBuf);
   mqttClient.publish(mqttTopicStatus.c_str(), statusBuf, true);
 
@@ -203,8 +212,15 @@ void publishMQTT() {
 }
 
 // ============================================================
-// Firebase – Token ile kimlik doğrulama
+// Firebase – Token, veri yolunun bir parçası olarak kullanılır
 // ============================================================
+// Not: Bu kütüphane versiyonunda custom claims (auth.token.claims)
+// yalnızca Service Account (Admin) kimlik doğrulamasıyla çalışıyor.
+// Basit api_key tabanlı bağlantıda claim eklenemediği için,
+// güvenlik token'ı path'in parçası yapılır: /sensors/{deviceId}/{token}/...
+// Token'ı bilmeyen biri bu path'i tahmin edemez; Firebase kuralı
+// '.read'/'​.write' izinlerini bu path derinliğinde herkese açık tutar,
+// ama path'in kendisi gizli bir anahtar gibi davranır.
 bool connectFirebase() {
   if (strlen(config.fb_host) == 0 || strlen(config.fb_api_key) == 0) return false;
   if (strlen(config.fb_token) == 0) {
@@ -214,11 +230,6 @@ bool connectFirebase() {
 
   fbConfig.host    = config.fb_host;
   fbConfig.api_key = config.fb_api_key;
-
-  // Özel token ile kimlik doğrulama
-  // Firebase kuralında "auth.token.device_key == fb_token" kontrolü yapılır
-  fbAuth.token.uid = deviceID.c_str();
-  fbAuth.token.claims.add("device_key", config.fb_token);
 
   Firebase.begin(&fbConfig, &fbAuth);
   Firebase.reconnectWiFi(true);
@@ -238,7 +249,8 @@ bool connectFirebase() {
 void pushFirebase() {
   if (!Firebase.ready()) return;
 
-  String basePath = "/sensors/" + deviceID;
+  // Token, path'in bir parçası: /sensors/{deviceId}/{fb_token}/
+  String basePath = "/sensors/" + deviceID + "/" + String(config.fb_token);
 
   configTime(3 * 3600, 0, "pool.ntp.org", "time.nist.gov");
   time_t now = time(nullptr);
@@ -250,6 +262,7 @@ void pushFirebase() {
   json.set("voltage",    batteryVoltage);
   json.set("timestamp",  (int)ts);
   json.set("deviceId",   deviceID.c_str());
+  json.set("deviceName", config.device_name);
   json.set("lastBoot",   (int)bootTime);
 
   if (Firebase.updateNode(fbData, basePath.c_str(), json)) {
@@ -267,8 +280,34 @@ void startAPMode() {
   String apSSID = AP_SSID_PREFIX + deviceID;
   WiFi.softAPConfig(AP_IP, AP_IP, AP_SUBNET);
   WiFi.softAP(apSSID.c_str(), AP_PASS);
+  apActive = true;
   Serial.printf("[AP] SSID: %s  IP: %s\n",
                 apSSID.c_str(), WiFi.softAPIP().toString().c_str());
+}
+
+void stopAPMode() {
+  if (!apActive) return;
+  WiFi.softAPdisconnect(true);
+  WiFi.mode(WIFI_STA);   // Yalnızca istemci modunda kal
+  apActive = false;
+  Serial.println("[AP] Kapatıldı (WiFi'a bağlanıldığı için gerek kalmadı).");
+}
+
+// ============================================================
+// mDNS — http://failsmakes-magsensor-XXXX.local üzerinden erişim
+// ============================================================
+void startMDNS() {
+  mdnsHostname = String(MDNS_HOSTNAME_PREFIX) + deviceID;
+  mdnsHostname.toLowerCase();
+
+  if (MDNS.begin(mdnsHostname.c_str())) {
+    MDNS.addService("http", "tcp", 80);
+    mdnsActive = true;
+    Serial.printf("[mDNS] Aktif: http://%s.local\n", mdnsHostname.c_str());
+  } else {
+    mdnsActive = false;
+    Serial.println("[mDNS] Başlatılamadı.");
+  }
 }
 
 // ============================================================
@@ -315,6 +354,14 @@ void handleRoot() {
   <h1>FailsMakes Sensör</h1>
   <p class="sub">Akıllı Pencere Sensörü — Kurulum</p>
   <div class="chip" id="chipId">ID: ...</div>
+  <div class="chip" id="chipAddr" style="display:none">🌐 ...</div>
+
+  <div class="section">
+    <div class="section-title">Cihaz</div>
+    <label>Cihaz Adı</label>
+    <input id="deviceName" type="text" placeholder="Örn: Dış Kapı, Ön Balkon" maxlength="39">
+    <p class="hint">Bu isim Android uygulamasında sensörü tanımanıza yardımcı olur.</p>
+  </div>
 
   <div class="section">
     <div class="section-title">WiFi Ağı</div>
@@ -371,6 +418,15 @@ void handleRoot() {
 <script>
 fetch('/info').then(r=>r.json()).then(d=>{
   document.getElementById('chipId').textContent='ID: '+d.id+' | '+d.mac;
+
+  if(d.mdns_host){
+    const addrEl=document.getElementById('chipAddr');
+    const mode=d.ap_active ? '📡 AP modu' : '✅ WiFi ağına bağlı';
+    addrEl.textContent='🌐 http://'+d.mdns_host+'  •  '+mode;
+    addrEl.style.display='inline-block';
+  }
+
+  document.getElementById('deviceName').value=d.device_name||'FailsMakes Sensör';
   document.getElementById('ssidManual').value=d.ssid||'';
   document.getElementById('mqttHost').value=d.mqtt_host||'';
   document.getElementById('mqttPort').value=d.mqtt_port||1883;
@@ -423,9 +479,11 @@ function scanWifi(){
 function saveConfig(){
   const ssid=document.getElementById('ssidManual').value.trim()||document.getElementById('ssid').value;
   const token=document.getElementById('fbToken').value.trim();
+  const deviceName=document.getElementById('deviceName').value.trim()||'FailsMakes Sensör';
   if(!ssid){setStatus('SSID boş olamaz.','err');return;}
   if(!token){setStatus('Güvenlik token\'ı boş olamaz.','err');return;}
   const body={
+    device_name:deviceName,
     ssid, wifi_pass:document.getElementById('wifiPass').value,
     mqtt_host:document.getElementById('mqttHost').value.trim(),
     mqtt_port:parseInt(document.getElementById('mqttPort').value)||1883,
@@ -450,17 +508,21 @@ function saveConfig(){
 }
 
 void handleInfo() {
-  StaticJsonDocument<320> doc;
-  doc["id"]        = deviceID;
-  doc["mac"]       = WiFi.macAddress();
-  doc["ssid"]      = config.wifi_ssid;
-  doc["mqtt_host"] = config.mqtt_host;
-  doc["mqtt_port"] = config.mqtt_port;
-  doc["mqtt_user"] = config.mqtt_user;
-  doc["fb_host"]   = config.fb_host;
-  doc["fb_key"]    = config.fb_api_key;
-  doc["fb_token"]  = config.fb_token;    // ← token da döndürülüyor
-  doc["volt_mult"] = config.voltage_multiplier;
+  StaticJsonDocument<448> doc;
+  doc["id"]          = deviceID;
+  doc["mac"]         = WiFi.macAddress();
+  doc["device_name"] = config.device_name;
+  doc["ssid"]        = config.wifi_ssid;
+  doc["mqtt_host"]   = config.mqtt_host;
+  doc["mqtt_port"]   = config.mqtt_port;
+  doc["mqtt_user"]   = config.mqtt_user;
+  doc["fb_host"]     = config.fb_host;
+  doc["fb_key"]      = config.fb_api_key;
+  doc["fb_token"]    = config.fb_token;
+  doc["volt_mult"]   = config.voltage_multiplier;
+  doc["mdns_host"]   = mdnsActive ? (mdnsHostname + ".local") : "";
+  doc["local_ip"]    = wifiConnected ? WiFi.localIP().toString() : "";
+  doc["ap_active"]   = apActive;
   String out;
   serializeJson(doc, out);
   webServer.send(200, "application/json", out);
@@ -486,10 +548,17 @@ void handleSave() {
     webServer.send(400, "application/json", "{\"ok\":false,\"error\":\"body yok\"}");
     return;
   }
-  StaticJsonDocument<512> doc;
+  StaticJsonDocument<576> doc;
   if (deserializeJson(doc, webServer.arg("plain"))) {
     webServer.send(400, "application/json", "{\"ok\":false,\"error\":\"JSON hatalı\"}");
     return;
+  }
+
+  const char* incomingName = doc["device_name"] | "";
+  if (strlen(incomingName) > 0) {
+    strlcpy(config.device_name, incomingName, sizeof(config.device_name));
+  } else {
+    strlcpy(config.device_name, DEFAULT_DEVICE_NAME, sizeof(config.device_name));
   }
 
   strlcpy(config.wifi_ssid,  doc["ssid"]      | "", sizeof(config.wifi_ssid));
@@ -500,7 +569,7 @@ void handleSave() {
   strlcpy(config.mqtt_pass,  doc["mqtt_pass"]  | "", sizeof(config.mqtt_pass));
   strlcpy(config.fb_host,    doc["fb_host"]    | "", sizeof(config.fb_host));
   strlcpy(config.fb_api_key, doc["fb_key"]     | "", sizeof(config.fb_api_key));
-  strlcpy(config.fb_token,   doc["fb_token"]   | "", sizeof(config.fb_token));  // ← YENİ
+  strlcpy(config.fb_token,   doc["fb_token"]   | "", sizeof(config.fb_token));
   config.voltage_multiplier = doc["volt_mult"] | 4.2f;
 
   saveConfig();
@@ -514,6 +583,8 @@ void handleSave() {
 
   if (WiFi.status() == WL_CONNECTED) {
     wifiStatus = "✅ " + WiFi.localIP().toString();
+    wifiConnected = true;   // global durumu da güncelle
+
     PubSubClient testMQTT(wifiClient);
     testMQTT.setServer(config.mqtt_host, config.mqtt_port);
     unsigned long tm = millis();
@@ -552,6 +623,9 @@ void setup() {
     config.voltage_multiplier = 4.2f;
     config.mqtt_port = 1883;
   }
+  if (!hasConfig || strlen(config.device_name) == 0) {
+    strlcpy(config.device_name, DEFAULT_DEVICE_NAME, sizeof(config.device_name));
+  }
 
   measureBattery();
   WiFi.mode(WIFI_AP_STA);
@@ -568,6 +642,17 @@ void setup() {
     wifiConnected = connectWiFi();
   }
 
+  // WiFi ağına bağlanıldıysa: AP'ye artık gerek yok, kapat.
+  // Bağlanılamadıysa AP açık kalır — kurulum sayfasına erişim için.
+  if (wifiConnected) {
+    stopAPMode();
+  }
+
+  // mDNS — hem AP modunda hem STA modunda çalışır.
+  // AP açıkken: http://failsmakes-magsensor-XXXX.local (AP istemcileri için)
+  // WiFi'a bağlıyken: aynı adres artık ev ağı üzerinden de erişilebilir
+  startMDNS();
+
   if (wifiConnected) {
     mqttConnected = connectMQTT();
     if (mqttConnected) publishMQTT();
@@ -575,10 +660,20 @@ void setup() {
     if (firebaseOK) pushFirebase();
   }
 
-  Serial.printf("[BOOT] WiFi:%s MQTT:%s Firebase:%s\n",
+  Serial.printf("[BOOT] WiFi:%s MQTT:%s Firebase:%s AP:%s mDNS:%s\n",
     wifiConnected ? "OK":"FAIL",
     mqttConnected ? "OK":"FAIL",
-    firebaseOK    ? "OK":"FAIL");
+    firebaseOK    ? "OK":"FAIL",
+    apActive      ? "AÇIK":"KAPALI",
+    mdnsActive    ? "OK":"FAIL");
+
+  if (wifiConnected) {
+    Serial.printf("[ERİŞİM] http://%s.local  veya  http://%s\n",
+      mdnsHostname.c_str(), WiFi.localIP().toString().c_str());
+  } else {
+    Serial.printf("[ERİŞİM] AP modu: http://%s.local  veya  http://%s\n",
+      mdnsHostname.c_str(), AP_IP.toString().c_str());
+  }
 }
 
 // ============================================================
@@ -586,6 +681,7 @@ void setup() {
 // ============================================================
 void loop() {
   webServer.handleClient();
+  if (mdnsActive) MDNS.update();
   if (mqttClient.connected()) mqttClient.loop();
 
   if (millis() - bootTime >= AWAKE_DURATION_MS) {

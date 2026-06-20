@@ -56,10 +56,11 @@
                         android:id="@+id/tvDeviceId"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="Sensör: A4B1C9"
+                        android:text="Salon Penceresi"
                         android:textSize="13sp"
                         android:textColor="@color/text_secondary"
-                        android:fontFamily="monospace" />
+                        android:maxLines="1"
+                        android:ellipsize="end" />
 
                     <TextView
                         android:id="@+id/tvStatus"
@@ -69,6 +70,16 @@
                         android:textSize="20sp"
                         android:textStyle="bold"
                         android:textColor="@color/status_open"
+                        android:layout_marginTop="2dp" />
+
+                    <TextView
+                        android:id="@+id/tvDeviceIdSmall"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="ID: A4B1C9"
+                        android:textSize="10sp"
+                        android:textColor="@color/text_tertiary"
+                        android:fontFamily="monospace"
                         android:layout_marginTop="2dp" />
 
                 </LinearLayout>

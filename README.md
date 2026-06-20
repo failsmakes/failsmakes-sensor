@@ -125,21 +125,14 @@ A0          → Voltaj bölücü (100kΩ, 3.7-4.2V arası ölçüm)
 
    > **Güvenlik notu:** Her iki kural da `auth != null` kontrolü yapar. ESP8266, web arayüzünde tanımladığınız token ile Firebase'e kimlik doğrulaması yaparak yazar. Android uygulaması ise Ayarlar ekranına girdiğiniz aynı token ile okur. Token iki tarafta eşleşmezse erişim reddedilir.
 
----
-
-### ADIM 4 — Cloud Messaging Etkinleştirme
-
-1. Firebase Console sol menüsünde **"Derleme" → "Cloud Messaging"** seçin.
-
-2. Sayfa açıldığında Cloud Messaging zaten etkin gelir — ek bir ayar gerekmez.
-
-3. Sol menüden **"Proje Ayarları"** (⚙ dişli ikonu) → **"Cloud Messaging"** sekmesine tıklayın.
-
-4. **"Sunucu anahtarı"** alanındaki değeri bir kenara not edin — Cloud Functions'ı deploy ederken gerekebilir.
+5. **Token'ı tanımlayın** (sensör çalışmaya başladıktan sonra yapılacak, şimdilik not edin):
+   - Sensörün web arayüzünde (`192.168.4.1`) Firebase bölümündeki **⚡ Oluştur** butonuyla rastgele bir token üretip kaydedin
+   - Aynı token'ı Android uygulamasında sağ üstteki **⚙ Ayarlar** ekranına girip kaydedin
+   - Bu adım ADIM 5'te uygulamayı çalıştırdıktan sonra da yapılabilir
 
 ---
 
-### ADIM 5 — Projeyi Android Studio'da Açma
+### ADIM 4 — Projeyi Android Studio'da Açma
 
 1. [https://developer.android.com/studio](https://developer.android.com/studio) adresinden Android Studio'yu indirip kurun (henüz kurulu değilse).
 
@@ -153,30 +146,7 @@ A0          → Voltaj bölücü (100kΩ, 3.7-4.2V arası ölçüm)
 
 ---
 
-### ADIM 6 — FCM Topic Aboneliği Ekleme
-
-Push bildirimlerinin çalışması için uygulamanın `window_alerts` topic'ine abone olması gerekiyor. `MainActivity.kt` dosyasını Android Studio'da açıp `onCreate` fonksiyonunun sonuna şu kodu ekleyin:
-
-```kotlin
-// Firebase Cloud Messaging topic aboneliği
-FirebaseMessaging.getInstance()
-    .subscribeToTopic("window_alerts")
-    .addOnCompleteListener { task ->
-        if (task.isSuccessful) {
-            Log.d("FCM", "window_alerts topic aboneliği başarılı")
-        }
-    }
-```
-
-Dosyanın en üstüne şu import'ları ekleyin (henüz yoksa):
-```kotlin
-import android.util.Log
-import com.google.firebase.messaging.FirebaseMessaging
-```
-
----
-
-### ADIM 7 — Uygulamayı Derleme ve Çalıştırma
+### ADIM 5 — Uygulamayı Derleme ve Çalıştırma
 
 1. Telefonu USB ile bilgisayara bağlayın.
 
@@ -188,40 +158,50 @@ import com.google.firebase.messaging.FirebaseMessaging
 
 4. Yeşil **▶ Run** butonuna basın. Uygulama derlenir ve telefona yüklenir.
 
+   > Not: `window_alerts` FCM topic aboneliği `MainActivity.kt` içinde otomatik yapılır, ek kod eklemenize gerek yoktur.
+
 ---
 
-### ADIM 8 — Cloud Functions Deploy (Push Bildirim için)
+## (Opsiyonel) Push Bildirim — Cloud Functions Deploy
 
-Bu adım isteğe bağlıdır; yalnızca push bildirimlerini de aktif etmek istiyorsanız gereklidir.
+Uygulama bu adım olmadan da tam çalışır: dashboard, gerçek zamanlı durum takibi ve pil bilgisi Realtime Database üzerinden zaten gelir. Bu bölüm yalnızca **pencere açıldığında telefona anlık push bildirimi** göndermek istiyorsanız gereklidir.
 
-1. Bilgisayarınıza Node.js kurun: [https://nodejs.org](https://nodejs.org) (LTS sürüm)
+> **Windows kullanıcıları için not:** Bu adımların tamamı Windows'ta sorunsuz çalışır. Terminal olarak **PowerShell** veya **Command Prompt (cmd)** kullanabilirsiniz; WSL veya Linux gerekmez. Tek fark komut satırı görünümüdür, komutların kendisi aynıdır.
 
-2. Terminali açın ve Firebase CLI'yı kurun:
-   ```bash
+1. Bilgisayarınıza Node.js kurun: [https://nodejs.org](https://nodejs.org) (LTS sürüm, Windows Installer `.msi`)
+   - Kurulum sihirbazında tüm varsayılan seçenekleri kabul edebilirsiniz
+   - Kurulum bitince **PowerShell'i kapatıp yeniden açın** (PATH güncellemesi için)
+
+2. PowerShell'i açın (Başlat menüsü → "powershell" yazın) ve Firebase CLI'yı kurun:
+   ```powershell
    npm install -g firebase-tools
    ```
+   - Eğer `npm : programını çalıştırma izniniz yok` türünde bir **execution policy** hatası alırsanız, PowerShell'i **"Yönetici olarak çalıştır"** ile açıp şunu çalıştırın, sonra tekrar deneyin:
+     ```powershell
+     Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+     ```
 
 3. Firebase'e giriş yapın:
-   ```bash
+   ```powershell
    firebase login
    ```
-   Tarayıcı açılır, Google hesabınızla onaylayın.
+   Varsayılan tarayıcınız açılır, Google hesabınızla onaylayın.
 
 4. Proje klasörüne gidin ve Firebase projesini bağlayın:
-   ```bash
+   ```powershell
    cd android/
    firebase use --add
    ```
    Listeden oluşturduğunuz Firebase projesini seçin.
 
 5. Functions bağımlılıklarını yükleyin:
-   ```bash
+   ```powershell
    cd functions/
    npm install
    ```
 
 6. Deploy edin:
-   ```bash
+   ```powershell
    firebase deploy --only functions
    ```
    Terminalde `✔ Deploy complete!` görünce bildirimler aktif olmuştur.

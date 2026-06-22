@@ -6,47 +6,83 @@
 ## Proje Yapısı
 
 ```
-window-sensor/
-├── esp8266/
-│   ├── window_sensor.ino      ← Ana firmware
-│   └── libraries.txt          ← Bağımlılıklar
-└── android/
+failsmakes-sensor/
+├── esp8266/                              ← PlatformIO projesi
+│   ├── platformio.ini
+│   └── src/main.cpp                      ← Ana firmware
+└── android/                              ← Android Studio projesi (Jetpack Compose)
     ├── app/
     │   ├── build.gradle
     │   └── src/main/
     │       ├── AndroidManifest.xml
     │       ├── java/com/failsmakes/windowsensor/
-    │       │   ├── model/SensorData.kt          ← Veri modeli
-    │       │   ├── repository/SensorRepository.kt ← Firebase veri katmanı
-    │       │   ├── ui/DashboardViewModel.kt     ← ViewModel
-    │       │   ├── ui/MainActivity.kt           ← Dashboard
-    │       │   ├── ui/SensorAdapter.kt          ← RecyclerView adaptörü
-    │       │   ├── ui/SensorDetailActivity.kt   ← Detay ekranı
-    │       │   └── service/WindowFCMService.kt  ← Push bildirim
+    │       │   ├── model/
+    │       │   │   ├── SensorData.kt           ← Firebase'den gelen sensör verisi
+    │       │   │   └── RegisteredSensor.kt     ← Kullanıcının kayıtlı sensör listesi
+    │       │   ├── repository/
+    │       │   │   ├── SensorRepository.kt     ← Firebase Realtime Database katmanı
+    │       │   │   └── SensorRegistry.kt       ← SharedPreferences kayıt yönetimi
+    │       │   ├── service/
+    │       │   │   └── WindowFCMService.kt     ← Push bildirim servisi
+    │       │   └── ui/
+    │       │       ├── MainActivity.kt          ← Tek Activity, Compose Navigation host
+    │       │       ├── Navigation.kt             ← Alt navigasyon rotaları
+    │       │       ├── DashboardViewModel.kt     ← ViewModel (StateFlow)
+    │       │       ├── theme/                    ← Material 3 tasarım token sistemi
+    │       │       │   ├── Color.kt              ← Light/Dark renk şeması
+    │       │       │   ├── Type.kt                ← Tipografi ölçeği
+    │       │       │   ├── Shape.kt                ← Köşe yuvarlaklığı (16dp/24dp)
+    │       │       │   ├── Theme.kt                 ← WindowSensorTheme composable
+    │       │       │   └── GlassEffect.kt            ← Glassmorphism modifier
+    │       │       ├── screens/                   ← Tam ekranlar
+    │       │       │   ├── DashboardScreen.kt        ← Bento Grid sensör listesi
+    │       │       │   ├── SensorDetailScreen.kt      ← Sensör detay ekranı
+    │       │       │   └── SettingsScreen.kt           ← Sensör ekleme/yönetim
+    │       │       └── components/                 ← Yeniden kullanılabilir bileşenler
+    │       │           ├── SummaryBentoCard.kt        ← Hero özet kutusu
+    │       │           ├── SensorBentoCard.kt          ← Sensör kartı
+    │       │           └── EmptyState.kt                ← Boş durum gösterimi
     │       └── res/
-    │           ├── layout/activity_main.xml
-    │           ├── layout/activity_sensor_detail.xml
-    │           ├── layout/item_sensor_card.xml
-    │           └── values/colors.xml
+    │           ├── values/{colors,strings,themes}.xml  ← Yalnızca launch teması
+    │           ├── drawable/ic_notification.xml         ← Bildirim ikonu
+    │           └── mipmap-*/                              ← Launcher ikonları
     └── functions/
         └── index.js                             ← Firebase Cloud Functions
 ```
+
+**UI mimarisi notu:** Uygulama tamamen Jetpack Compose ile yazılmıştır (XML layout, View, ViewBinding kullanılmaz). Tasarım dili Material 3 (Material You) standartlarını izler: Bento Grid yerleşim, 16–24dp yuvarlatılmış köşeler, glassmorphism yüzeyler, açık/koyu tema desteği ve alt navigasyon. Detaylar için aşağıdaki **Tasarım Sistemi** bölümüne bakın.
+
+---
+
+## Tasarım Sistemi
+
+### Renk Paleti — "Sakin Cam"
+Birincil renk, jenerik mor/indigo Material demo paletlerinden kasıtlı olarak uzak duran, doygunluğu düşürülmüş bir adaçayı-teal tonudur (`#4D6A5E` ışık modunda). İkincil renk sıcak kum tonu, üçüncül renk ise toz mavisidir. Tüm roller (`surface`, `onSurface`, `surfaceVariant`, `surfaceContainer*`) Material 3'ün tam rol sistemiyle türetilmiştir.
+
+Pencere durumu (açık/kapalı) ve pil seviyesi renkleri Material rolünden bağımsız, kendi semantic token'larına (`LocalStatusColors`) bağlıdır — bu sayede tema değişse de "açık = yeşil, kapalı = terracotta" anlamı sabit kalır.
+
+### Karanlık Mod
+Sistemin karanlık mod tercihini otomatik izler. Arka plan saf siyah (`#000000`) değil, derin gece-grisi/lacivert bir tondur (`#12151A`) — bu, OLED ekranlarda göz yormadan kontrastı korur.
+
+### Bento Grid ve Glassmorphism
+Dashboard, büyük bir hero özet kutusu (toplam/açık/kapalı sayısı + "nefes alan" canlı durum noktası) ve altında 2 kolonlu sensör kart grid'inden oluşur. Tüm kartlar `glassSurface` modifier'ı ile hafif buzlu cam hissi verir: yarı saydam katman + ince kenarlık + üstten-alta parlaklık geçişi.
+
+### Navigasyon
+Alt navigasyon çubuğu (Bottom Navigation) iki sekme içerir: **Sensörler** (Dashboard) ve **Ayarlar**. Sensör detay ekranı navigasyon yığınına (back stack) eklenir, bu ekrandayken alt navigasyon gizlenir.
 
 ---
 
 ## ESP8266 Kurulumu
 
-### 1. Arduino IDE Ayarları
-- **Board URL:** `https://arduino.esp8266.com/stable/package_esp8266com_index.json`
-- **Board:** NodeMCU 1.0 (ESP-12E Module)
-- **CPU:** 80 MHz | **Flash:** 4MB (FS:2MB)
+### 1. PlatformIO Kurulumu
+- VSCode'a **PlatformIO IDE** eklentisini kurun
+- `esp8266/` klasörünü VSCode ile açın — `platformio.ini` otomatik tanınır
+- Kütüphaneler (`ArduinoJson`, `PubSubClient`, Firebase ESP8266 Client) `lib_deps` üzerinden otomatik indirilir, manuel kurulum gerekmez
+- Board: NodeMCU 1.0 (ESP-12E Module), CPU 80 MHz, Flash 4MB
 
-### 2. Gerekli Kütüphaneler (Kütüphane Yöneticisi)
-```
-ArduinoJson       v6.21.5
-PubSubClient      v2.8.0
-Firebase ESP8266 Client  v4.4.17   (Mobizt)
-```
+### 2. Derleme ve Yükleme
+- `Ctrl+Shift+B` → Build
+- `Ctrl+Shift+U` → Upload (seri port `platformio.ini` içinde belirtilmeli)
 
 ### 3. Donanım Bağlantısı
 ```
@@ -138,6 +174,8 @@ A0          → Voltaj bölücü (100kΩ, 3.7-4.2V arası ölçüm)
 ### ADIM 4 — Projeyi Android Studio'da Açma
 
 1. [https://developer.android.com/studio](https://developer.android.com/studio) adresinden Android Studio'yu indirip kurun (henüz kurulu değilse).
+
+   > Bu proje Jetpack Compose kullanır; **Android Studio Koala (2024.1) veya daha yeni** bir sürüm önerilir.
 
 2. Android Studio'yu açın → **"Open"** seçin → ZIP'ten çıkardığınız klasörde `android/` klasörünü seçin → **"OK"** tıklayın.
 

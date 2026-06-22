@@ -1,48 +1,42 @@
 package com.failsmakes.windowsensor.ui
 
-import android.content.Intent
 import android.os.Bundle
 import android.util.Log
-import android.view.Menu
-import android.view.MenuItem
-import android.view.View
-import androidx.activity.viewModels
-import androidx.appcompat.app.AppCompatActivity
-import androidx.lifecycle.lifecycleScope
-import androidx.recyclerview.widget.LinearLayoutManager
-import com.failsmakes.windowsensor.R
-import com.failsmakes.windowsensor.databinding.ActivityMainBinding
-import com.failsmakes.windowsensor.model.SensorData
-import com.google.android.material.snackbar.Snackbar
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.navigation.NavDestination.Companion.hierarchy
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.failsmakes.windowsensor.ui.screens.DashboardScreen
+import com.failsmakes.windowsensor.ui.screens.SensorDetailScreen
+import com.failsmakes.windowsensor.ui.screens.SettingsScreen
+import com.failsmakes.windowsensor.ui.theme.WindowSensorTheme
 import com.google.firebase.messaging.FirebaseMessaging
-import kotlinx.coroutines.launch
 
-class MainActivity : AppCompatActivity() {
-
-    private lateinit var binding: ActivityMainBinding
-    private val viewModel: DashboardViewModel by viewModels()
-    private lateinit var adapter: SensorAdapter
+class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        binding = ActivityMainBinding.inflate(layoutInflater)
-        setContentView(binding.root)
-        setSupportActionBar(binding.toolbar)
-
-        setupRecyclerView()
-        setupSwipeRefresh()
-        setupEmptyStateButton()
-        observeState()
+        enableEdgeToEdge()
         subscribeFCM()
+
+        setContent {
+            WindowSensorTheme {
+                FailsMakesApp()
+            }
+        }
     }
 
-    override fun onResume() {
-        super.onResume()
-        // Ayarlar'dan dönüldüğünde sensör listesi değişmiş olabilir
-        viewModel.refresh()
-    }
-
-    // ── FCM Topic Aboneliği ──────────────────────────────────────
     private fun subscribeFCM() {
         FirebaseMessaging.getInstance()
             .subscribeToTopic("window_alerts")
@@ -51,100 +45,92 @@ class MainActivity : AppCompatActivity() {
                 else Log.w("FCM", "Abonelik başarısız", task.exception)
             }
     }
+}
 
-    // ── Üst Menü ────────────────────────────────────────────────
-    override fun onCreateOptionsMenu(menu: Menu): Boolean {
-        menuInflater.inflate(R.menu.menu_main, menu)
-        return true
-    }
+private const val ROUTE_DETAIL = "sensor_detail/{deviceId}"
 
-    override fun onOptionsItemSelected(item: MenuItem): Boolean {
-        return when (item.itemId) {
-            R.id.action_settings -> {
-                startActivity(Intent(this, SettingsActivity::class.java))
-                true
+@Composable
+fun FailsMakesApp() {
+    val navController = rememberNavController()
+
+    Scaffold(
+        bottomBar = { AppBottomNavigation(navController) },
+        containerColor = MaterialTheme.colorScheme.background
+    ) { padding ->
+        NavHost(
+            navController = navController,
+            startDestination = Screen.Dashboard.route,
+            modifier = Modifier.padding(padding)
+        ) {
+            composable(Screen.Dashboard.route) {
+                DashboardScreen(
+                    onSensorClick = { deviceId ->
+                        navController.navigate("sensor_detail/$deviceId")
+                    },
+                    onGoToSettings = {
+                        navController.navigate(Screen.Settings.route) {
+                            popUpTo(Screen.Dashboard.route)
+                        }
+                    }
+                )
             }
-            else -> super.onOptionsItemSelected(item)
-        }
-    }
 
-    // ── RecyclerView ─────────────────────────────────────────────
-    private fun setupRecyclerView() {
-        adapter = SensorAdapter { sensor ->
-            val intent = Intent(this, SensorDetailActivity::class.java)
-            intent.putExtra("deviceId", sensor.deviceId)
-            startActivity(intent)
-        }
-        binding.rvSensors.apply {
-            layoutManager = LinearLayoutManager(this@MainActivity)
-            adapter = this@MainActivity.adapter
-            setHasFixedSize(true)
-        }
-    }
+            composable(Screen.Settings.route) {
+                SettingsScreen()
+            }
 
-    private fun setupSwipeRefresh() {
-        binding.swipeRefresh.setOnRefreshListener { viewModel.refresh() }
-        binding.swipeRefresh.setColorSchemeResources(
-            android.R.color.holo_green_light,
-            android.R.color.holo_blue_light
-        )
-    }
-
-    private fun setupEmptyStateButton() {
-        binding.btnGoToSettings.setOnClickListener {
-            startActivity(Intent(this, SettingsActivity::class.java))
-        }
-    }
-
-    private fun observeState() {
-        lifecycleScope.launch {
-            viewModel.uiState.collect { state ->
-                binding.swipeRefresh.isRefreshing = state is DashboardUiState.Loading
-                when (state) {
-                    is DashboardUiState.Loading -> {
-                        binding.rvSensors.visibility   = View.GONE
-                        binding.layoutEmpty.visibility = View.GONE
-                        binding.progressBar.visibility = View.VISIBLE
-                    }
-                    is DashboardUiState.Success -> {
-                        binding.progressBar.visibility = View.GONE
-                        binding.layoutEmpty.visibility = View.GONE
-                        binding.rvSensors.visibility   = View.VISIBLE
-                        adapter.submitList(state.sensors)
-                        updateSummary(state.sensors)
-                    }
-                    is DashboardUiState.Empty -> {
-                        binding.progressBar.visibility = View.GONE
-                        binding.rvSensors.visibility   = View.GONE
-                        binding.layoutEmpty.visibility = View.VISIBLE
-                        binding.tvEmptyTitle.text    = "Sensörden veri bekleniyor"
-                        binding.tvEmptySubtitle.text = "Kayıtlı sensörünüz var ama henüz veri gelmedi"
-                        binding.btnGoToSettings.visibility = View.GONE
-                        binding.tvSummary.text = "0 sensör"
-                    }
-                    is DashboardUiState.NoSensorsRegistered -> {
-                        binding.progressBar.visibility = View.GONE
-                        binding.rvSensors.visibility   = View.GONE
-                        binding.layoutEmpty.visibility = View.VISIBLE
-                        binding.tvEmptyTitle.text    = "Henüz sensör eklenmedi"
-                        binding.tvEmptySubtitle.text = "Cihaz ID ve token'ı Ayarlar'dan ekleyin"
-                        binding.btnGoToSettings.visibility = View.VISIBLE
-                        binding.tvSummary.text = "Sensör kayıtlı değil"
-                    }
-                    is DashboardUiState.Error -> {
-                        binding.progressBar.visibility = View.GONE
-                        binding.swipeRefresh.isRefreshing = false
-                        Snackbar.make(binding.root, "Hata: ${state.message}", Snackbar.LENGTH_LONG)
-                            .setAction("Tekrar Dene") { viewModel.refresh() }.show()
-                    }
-                }
+            composable(ROUTE_DETAIL) { backStackEntry ->
+                val deviceId = backStackEntry.arguments?.getString("deviceId") ?: return@composable
+                SensorDetailScreen(
+                    deviceId = deviceId,
+                    onBack = { navController.popBackStack() }
+                )
             }
         }
     }
+}
 
-    private fun updateSummary(sensors: List<SensorData>) {
-        val openCount = sensors.count { it.effectiveStatus() == SensorData.STATUS_OPEN }
-        binding.tvSummary.text =
-            "${sensors.size} sensör  •  $openCount açık  •  ${sensors.size - openCount} kapalı"
+@Composable
+private fun AppBottomNavigation(navController: androidx.navigation.NavController) {
+    val navBackStackEntry by navController.currentBackStackEntryAsState()
+    val currentDestination = navBackStackEntry?.destination
+
+    // Detay ekranındayken alt navigasyonu gizle — geri tuşu zaten Scaffold'da var
+    val isDetailScreen = currentDestination?.route == ROUTE_DETAIL
+    if (isDetailScreen) return
+
+    NavigationBar(
+        containerColor = MaterialTheme.colorScheme.surface,
+        tonalElevation = 0.dp
+    ) {
+        bottomNavItems.forEach { screen ->
+            val selected = currentDestination?.hierarchy?.any { it.route == screen.route } == true
+            NavigationBarItem(
+                selected = selected,
+                onClick = {
+                    navController.navigate(screen.route) {
+                        popUpTo(navController.graph.findStartDestination().id) {
+                            saveState = true
+                        }
+                        launchSingleTop = true
+                        restoreState = true
+                    }
+                },
+                icon = {
+                    Icon(
+                        imageVector = if (selected) screen.selectedIcon else screen.unselectedIcon,
+                        contentDescription = screen.label
+                    )
+                },
+                label = { Text(screen.label) },
+                colors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                    indicatorColor = MaterialTheme.colorScheme.secondaryContainer,
+                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            )
+        }
     }
 }

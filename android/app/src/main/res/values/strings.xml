@@ -1,16 +1,3 @@
 <resources>
     <string name="app_name">FailsMakes Sensör</string>
-    <string name="title_dashboard">Sensörler</string>
-    <string name="title_detail">Sensör Detayı</string>
-    <string name="status_open">Açık</string>
-    <string name="status_closed">Kapalı</string>
-    <string name="status_unknown">Bilinmiyor</string>
-    <string name="battery_label">Pil</string>
-    <string name="last_seen_label">Son Görülme</string>
-    <string name="no_sensors">Henüz sensör yok</string>
-    <string name="no_sensors_hint">Sensörünüzü WiFi\'a bağlayın</string>
-    <string name="timeout_warning">⚠ 70+ dakika sinyal yok — fiziksel kapalı</string>
-    <string name="refresh">Yenile</string>
-    <string name="error_loading">Veriler yüklenemedi</string>
-    <string name="retry">Tekrar Dene</string>
 </resources>
